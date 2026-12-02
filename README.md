@@ -1,3 +1,7 @@
+```
+Note: This repository documentation was generated and refined with the assistance of AI agents.
+```
+
 # Orca Hub
 
 Orca Hub is a secure, WebAuthn-protected launcher and reverse proxy designed to expose private services (like Orca Runtimes) over **Tailscale** to the public internet.
