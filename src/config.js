@@ -22,7 +22,7 @@ export function loadConfig(overrides = {}) {
   const env = { ...process.env, ...overrides };
   const dataDir = path.resolve(ROOT_DIR, env.DATA_DIR || 'data');
   const configDir = path.resolve(ROOT_DIR, env.CONFIG_DIR || 'config');
-  const rpOriginRaw = env.RP_ORIGIN || 'https://ai.oliva.au';
+  const rpOriginRaw = env.RP_ORIGIN || 'http://localhost:6769';
   const rpOrigins = rpOriginRaw
     .split(',')
     .map((s) => s.trim().replace(/\/+$/, ''))
@@ -43,7 +43,7 @@ export function loadConfig(overrides = {}) {
     sessionsFile: path.join(dataDir, 'sessions.json'),
     bootstrapTokenFile: path.join(dataDir, 'bootstrap-token.txt'),
     rpName: env.RP_NAME || 'Orca Hub',
-    rpId: (env.RP_ID || 'ai.oliva.au').trim().toLowerCase(),
+    rpId: (env.RP_ID || 'localhost').trim().toLowerCase(),
     rpOrigins,
     allowLocalhostRp: parseBool(env.ALLOW_LOCALHOST_RP, true),
     trustProxy: parseBool(env.TRUST_PROXY, true),

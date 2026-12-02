@@ -164,8 +164,8 @@ test('full WebAuthn passkey registration, passwordless authentication, replay pr
     PORT: '0',
     DATA_DIR: path.join(base, 'data'),
     CONFIG_DIR: path.join(base, 'config'),
-    RP_ID: 'ai.oliva.au',
-    RP_ORIGIN: 'https://ai.oliva.au',
+    RP_ID: 'hub.example.com',
+    RP_ORIGIN: 'https://hub.example.com',
     ALLOW_LOCALHOST_RP: 'true',
   });
   await app.stores.authStore.setPassword('master-password-1234');
@@ -178,16 +178,16 @@ test('full WebAuthn passkey registration, passwordless authentication, replay pr
     fs.rmSync(base, { recursive: true, force: true });
   });
 
-  // Dynamic RP check: localhost vs production ai.oliva.au
+  // Dynamic RP check: localhost vs production hub.example.com
   const localStatus = await (await fetch(`${baseUrl}/api/auth/status`)).json();
   assert.equal(localStatus.rpId, 'localhost');
 
   const prodStatus = await (
     await fetch(`${baseUrl}/api/auth/status`, {
-      headers: { 'X-Forwarded-Host': 'ai.oliva.au', 'X-Forwarded-Proto': 'https' },
+      headers: { 'X-Forwarded-Host': 'hub.example.com', 'X-Forwarded-Proto': 'https' },
     })
   ).json();
-  assert.equal(prodStatus.rpId, 'ai.oliva.au');
+  assert.equal(prodStatus.rpId, 'hub.example.com');
 
   // Sign in with password first so we can register a passkey
   const loginRes = await fetch(`${baseUrl}/api/auth/login`, {

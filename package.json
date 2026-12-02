@@ -16,5 +16,23 @@
   "dependencies": {
     "@simplewebauthn/browser": "^13.1.0",
     "@simplewebauthn/server": "^13.1.0"
-  }
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rickyoliva/orca-hub.git"
+  },
+  "homepage": "https://github.com/rickyoliva/orca-hub#readme",
+  "bugs": {
+    "url": "https://github.com/rickyoliva/orca-hub/issues"
+  },
+  "keywords": [
+    "orca",
+    "webauthn",
+    "passkeys",
+    "reverse-proxy",
+    "tailscale",
+    "self-hosted",
+    "nodejs"
+  ]
 }

@@ -152,12 +152,12 @@ test('unauthenticated access wall, bootstrap, password login, rate limiting, CSR
       Cookie: cookie,
       'X-CSRF-Token': csrfToken,
       'X-Forwarded-Proto': 'https',
-      'X-Forwarded-Host': 'ai.oliva.au',
+      'X-Forwarded-Host': 'hub.example.com',
     },
   });
   assert.equal(launchRes.status, 200);
   const launchData = await launchRes.json();
-  assert.equal(launchData.launchUrl, `https://ai.oliva.au/plex/#pairing=${rawPairingToken}`);
+  assert.equal(launchData.launchUrl, `https://hub.example.com/plex/#pairing=${rawPairingToken}`);
   assert.equal(launchData.launchUrl.includes('?pairing='), false);
 
   // Reveal returns raw pairingCode explicitly on demand
