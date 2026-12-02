@@ -8,6 +8,7 @@
       "url": "/plex/",
       "description": "Local Orca runtime (127.0.0.1)",
       "upstream": "http://127.0.0.1:6768",
+      "orcaEnvironment": "local",
       "pairingCode": "",
       "icon": "server",
       "accent": "#38bdf8",

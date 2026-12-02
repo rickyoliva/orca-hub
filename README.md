@@ -81,6 +81,7 @@ This section provides technical details for automated agents interacting with Or
 - **Configuration:** `config/hosts.json` (Mode `0600`). Stores host definitions, including `upstream` (Tailscale IP/URL), `slug`, and `pairingCode`.
 - **Authentication:** `data/auth.json` (Mode `0600`). Stores the admin password hash and registered WebAuthn credentials.
 - **Sessions:** `data/sessions.json` (Mode `0600`). Stores active session tokens.
+- **Devices:** `data/devices.json` (Mode `0600`). Tracks per-browser `orca_hub_device` UUIDs and which hosts each device has already paired with.
 
 ### Service Management
 - **Entry Point:** `src/server.js`
@@ -100,7 +101,8 @@ This section provides technical details for automated agents interacting with Or
   "name": "Display Name",
   "slug": "url-path",
   "upstream": "http://100.64.x.y:port",
-  "pairingCode": "base64-token-here",
+  "orcaEnvironment": "local",
+  "pairingCode": "optional-fallback-base64-token",
   "enabled": true,
   "requireAuth": false
 }

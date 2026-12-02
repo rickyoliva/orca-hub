@@ -79,6 +79,13 @@ textarea {
   animation: spin 0.7s linear infinite;
 }
 
+.spinner-dark {
+  width: 14px;
+  height: 14px;
+  border-color: rgba(6, 16, 24, 0.25);
+  border-top-color: #061018;
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -559,6 +566,12 @@ textarea {
   color: var(--emerald);
   background: rgba(52, 211, 153, 0.1);
   border-color: rgba(52, 211, 153, 0.24);
+}
+
+.pill-mint {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.1);
+  border-color: rgba(56, 189, 248, 0.26);
 }
 
 .pill-missing {

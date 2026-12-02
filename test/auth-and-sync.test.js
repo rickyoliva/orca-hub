@@ -23,14 +23,24 @@ function extractCookie(res) {
 
 test('unauthenticated access wall, bootstrap, password login, rate limiting, CSRF, sessions, and two-way hosts.json sync', async (t) => {
   const dirs = makeTempDirs();
-  const app = createApp({
-    HOST: '127.0.0.1',
-    PORT: '0',
-    DATA_DIR: dirs.dataDir,
-    CONFIG_DIR: dirs.configDir,
-    RATE_LIMIT_MAX_ATTEMPTS: '3',
-    RATE_LIMIT_WINDOW_MS: '60000',
-  });
+  const mintedToken = 'bWludGVkLWZyZXNoLXBhaXJpbmctdG9rZW4tMDAwMQ';
+  const app = createApp(
+    {
+      HOST: '127.0.0.1',
+      PORT: '0',
+      DATA_DIR: dirs.dataDir,
+      CONFIG_DIR: dirs.configDir,
+      RATE_LIMIT_MAX_ATTEMPTS: '3',
+      RATE_LIMIT_WINDOW_MS: '60000',
+    },
+    {
+      pairingMinter: {
+        async mintPairingCode({ address }) {
+          return { pairingCode: mintedToken, endpoint: address, deviceId: 'mock-device' };
+        },
+      },
+    }
+  );
   const { port } = await app.listen(0, '127.0.0.1');
   const baseUrl = `http://127.0.0.1:${port}`;
 
@@ -145,7 +155,7 @@ test('unauthenticated access wall, bootstrap, password login, rate limiting, CSR
   const diskData = JSON.parse(fs.readFileSync(app.config.hostsFile, 'utf8'));
   assert.equal(diskData.hosts[0].pairingCode, rawPairingToken);
 
-  // Launch returns trailing-slash subpath + #pairing= fragment
+  // Launch for local host dynamically mints a fresh pairing code into #pairing= fragment
   const launchRes = await fetch(`${baseUrl}/api/hosts/plex/launch`, {
     method: 'POST',
     headers: {
@@ -157,8 +167,10 @@ test('unauthenticated access wall, bootstrap, password login, rate limiting, CSR
   });
   assert.equal(launchRes.status, 200);
   const launchData = await launchRes.json();
-  assert.equal(launchData.launchUrl, `https://hub.example.com/plex/#pairing=${rawPairingToken}`);
+  assert.equal(launchData.url, `https://hub.example.com/plex/#pairing=${mintedToken}`);
+  assert.equal(launchData.launchUrl, `https://hub.example.com/plex/#pairing=${mintedToken}`);
   assert.equal(launchData.launchUrl.includes('?pairing='), false);
+  assert.equal(launchData.mode, 'minted');
 
   // Reveal returns raw pairingCode explicitly on demand
   const revealRes = await fetch(`${baseUrl}/api/hosts/plex/reveal`, {

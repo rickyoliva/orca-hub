@@ -17,11 +17,13 @@
 
   const state = {
     status: null,
+    device: null,
     hosts: [],
     hostsMeta: { configPath: '', lastUpdatedAt: null, warning: null },
     passkeys: [],
     sessions: [],
-    inlinePromptHostId: null,
+    inlinePrompt: null,
+    launchingHostId: null,
     modal: null,
     authError: '',
     authBusy: false,
@@ -122,6 +124,7 @@
   async function refreshHosts(notify = false) {
     const data = await api('/api/hosts');
     state.hosts = data.hosts || [];
+    state.device = data.device || state.status?.device || null;
     state.hostsMeta = {
       configPath: data.configPath || '',
       lastUpdatedAt: data.lastUpdatedAt || null,
@@ -132,17 +135,13 @@
     }
   }
 
-  async function launchHost(hostId, { newTab = false, allowWithoutPairing = false } = {}) {
+  async function launchHost(hostId, { newTab = false, forceRepair = false, allowWithoutPairing = false } = {}) {
     const host = state.hosts.find((h) => h.id === hostId);
-    if (!host) return;
+    if (!host || state.launchingHostId) return;
 
-    if (!host.hasPairingCode && !allowWithoutPairing) {
-      state.inlinePromptHostId = host.id;
-      render();
-      return;
-    }
-
-    state.inlinePromptHostId = null;
+    state.inlinePrompt = null;
+    state.launchingHostId = host.id;
+    render();
 
     // Open blank tab synchronously before async fetch so mobile/desktop popup blockers never block it
     let popup = null;
@@ -158,8 +157,19 @@
     }
 
     try {
-      const payload = await api(`/api/hosts/${encodeURIComponent(hostId)}/launch`, { method: 'POST' });
-      const destination = payload.launchUrl || payload.targetUrl;
+      const payload = await api(`/api/hosts/${encodeURIComponent(hostId)}/launch`, {
+        method: 'POST',
+        body: {
+          forceRepair: Boolean(forceRepair),
+          allowWithoutPairing: Boolean(allowWithoutPairing),
+        },
+      });
+      state.launchingHostId = null;
+      if (payload.paired) {
+        host.pairedOnThisDevice = true;
+      }
+      render();
+      const destination = payload.url || payload.launchUrl || payload.targetUrl;
       if (newTab) {
         if (popup && !popup.closed) {
           popup.location.replace(destination);
@@ -171,7 +181,18 @@
       }
     } catch (err) {
       if (popup && !popup.closed) popup.close();
-      showToast(err.message, 'error');
+      state.launchingHostId = null;
+      if (err.data?.code === 'AUTO_MINT_UNAVAILABLE' || err.data?.code === 'MINT_FAILED') {
+        state.inlinePrompt = {
+          hostId: host.id,
+          message: err.message,
+          code: err.data.code,
+        };
+        render();
+      } else {
+        render();
+        showToast(err.message, 'error');
+      }
     }
   }
 
@@ -352,7 +373,19 @@
           const iconSvg = ICONS[host.icon] || ICONS.server;
           const shortcut = idx < 9 ? `<span class="kbd" title="Press ${idx + 1} to launch">${idx + 1}</span>` : '';
           const displayUrl = formatDisplayUrl(host.url);
-          const showPrompt = state.inlinePromptHostId === host.id;
+          const showPrompt = state.inlinePrompt?.hostId === host.id;
+          const isLaunching = state.launchingHostId === host.id;
+          const anyLaunching = Boolean(state.launchingHostId);
+          let pairingPillHtml;
+          if (host.pairedOnThisDevice) {
+            pairingPillHtml = `<span class="pill pill-ready"><span class="pill-dot"></span>Paired on this device</span>`;
+          } else if (host.canAutoMint) {
+            pairingPillHtml = `<span class="pill pill-mint"><span class="pill-dot"></span>Auto-pair ready</span>`;
+          } else if (host.hasPairingCode) {
+            pairingPillHtml = `<span class="pill pill-ready"><span class="pill-dot"></span>Static pairing code</span>`;
+          } else {
+            pairingPillHtml = `<span class="pill pill-missing"><span class="pill-dot"></span>Auto-pair not configured</span>`;
+          }
           return `
             <article class="host-card ${host.enabled ? '' : 'is-disabled'}" style="--card-accent: ${escapeHtml(host.accent || '#38bdf8')}">
               <div class="host-card-top">
@@ -379,31 +412,34 @@
               <p class="host-desc">${escapeHtml(host.description || 'Orca Web runtime host')}</p>
 
               <div class="host-pills">
-                ${host.hasPairingCode
-                  ? `<span class="pill pill-ready"><span class="pill-dot"></span>Pairing ready</span>`
-                  : `<span class="pill pill-missing"><span class="pill-dot"></span>No pairing link</span>`}
+                ${pairingPillHtml}
+                ${host.orcaEnvironment ? `<span class="pill pill-proxy">Env: ${escapeHtml(host.orcaEnvironment)}</span>` : ''}
                 ${host.upstream ? `<span class="pill pill-proxy">Proxied</span>` : ''}
                 ${!host.enabled ? `<span class="pill pill-missing">Disabled</span>` : ''}
               </div>
 
               ${showPrompt ? `
                 <div class="inline-prompt">
-                  <div>No pairing code is saved for <strong>${escapeHtml(host.name)}</strong> yet.</div>
+                  <div>${escapeHtml(state.inlinePrompt.message)}</div>
                   <div class="inline-prompt-actions">
-                    <button type="button" class="btn btn-primary btn-sm" data-action="edit-pairing" data-id="${escapeHtml(host.id)}">Add pairing link</button>
-                    <button type="button" class="btn btn-secondary btn-sm" data-action="launch-bare" data-id="${escapeHtml(host.id)}">Launch without #pairing</button>
+                    <button type="button" class="btn btn-primary btn-sm" data-action="edit-pairing" data-id="${escapeHtml(host.id)}">Configure / Add code</button>
+                    <button type="button" class="btn btn-secondary btn-sm" data-action="launch-bare" data-id="${escapeHtml(host.id)}">Launch directly</button>
                     <button type="button" class="btn btn-ghost btn-sm" data-action="dismiss-prompt">Cancel</button>
                   </div>
                 </div>
               ` : ''}
 
               <div class="host-actions">
-                <button type="button" class="btn btn-primary" data-action="launch" data-id="${escapeHtml(host.id)}">
-                  Launch
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>
+                <button type="button" class="btn btn-primary" data-action="launch" data-id="${escapeHtml(host.id)}" ${anyLaunching ? 'disabled' : ''}>
+                  ${isLaunching
+                    ? '<span class="spinner spinner-dark" aria-hidden="true"></span> Launching…'
+                    : 'Launch <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>'}
                 </button>
-                <button type="button" class="btn btn-secondary btn-icon" data-action="launch-tab" data-id="${escapeHtml(host.id)}" title="Open in new tab">
+                <button type="button" class="btn btn-secondary btn-icon" data-action="launch-tab" data-id="${escapeHtml(host.id)}" title="Open in new tab" ${anyLaunching ? 'disabled' : ''}>
                   <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><polyline points="15 3 21 3 21 9"/><line x1="10" y1="14" x2="21" y2="3"/></svg>
+                </button>
+                <button type="button" class="btn btn-secondary btn-sm" data-action="repair" data-id="${escapeHtml(host.id)}" title="Re-pair / Force fresh pairing code (use if browser cleared localStorage)" ${anyLaunching ? 'disabled' : ''}>
+                  Re-pair
                 </button>
                 <button type="button" class="btn btn-secondary btn-sm" data-action="edit" data-id="${escapeHtml(host.id)}">Edit</button>
               </div>
@@ -441,7 +477,8 @@
             <div class="section-meta">
               <span>${state.hosts.length} configured host${state.hosts.length === 1 ? '' : 's'}</span>
               <span>•</span>
-              <span>Fragment-only <code>#pairing=</code> launch</span>
+              <span>Per-device pairing &amp; on-demand <code>#pairing=</code> minting</span>
+              ${state.device?.label ? `<span>•</span><span>This device: ${escapeHtml(state.device.label)}</span>` : ''}
             </div>
           </div>
           <div class="shortcut-hint">
@@ -474,6 +511,9 @@
       try {
         await api('/api/auth/logout', { method: 'POST' });
         state.hosts = [];
+        state.device = null;
+        state.inlinePrompt = null;
+        state.launchingHostId = null;
         state.passkeys = [];
         state.sessions = [];
         state.modal = null;
@@ -492,11 +532,12 @@
       const id = btn.dataset.id;
       if (action === 'launch') launchHost(id, { newTab: false });
       else if (action === 'launch-tab') launchHost(id, { newTab: true });
+      else if (action === 'repair') launchHost(id, { newTab: false, forceRepair: true });
       else if (action === 'launch-bare') launchHost(id, { newTab: false, allowWithoutPairing: true });
       else if (action === 'edit') openHostModal(state.hosts.find((h) => h.id === id) || null);
       else if (action === 'edit-pairing') openHostModal(state.hosts.find((h) => h.id === id) || null, { focusPairing: true });
       else if (action === 'dismiss-prompt') {
-        state.inlinePromptHostId = null;
+        state.inlinePrompt = null;
         render();
       } else if (action === 'move-up') moveHost(Number(btn.dataset.idx), -1);
       else if (action === 'move-down') moveHost(Number(btn.dataset.idx), 1);
@@ -570,6 +611,7 @@
       url: '/',
       description: '',
       upstream: '',
+      orcaEnvironment: '',
       icon: 'server',
       accent: '#38bdf8',
       hasPairingCode: false,
@@ -618,13 +660,19 @@
 
               <div class="pairing-box">
                 <div class="pairing-box-header">
-                  <strong style="font-size:13.5px">Pairing Link / Code</strong>
+                  <strong style="font-size:13.5px">Dynamic Pairing &amp; Fallback Code</strong>
                   ${isEdit && host.hasPairingCode ? `
                     <div style="display:flex;gap:6px">
                       <button type="button" class="btn btn-ghost btn-sm" id="reveal-pairing-btn">${m.revealedCode !== null ? 'Hide' : 'Reveal'}</button>
                       <button type="button" class="btn btn-ghost btn-sm" id="clear-pairing-btn" style="color:var(--danger)">${m.clearPairing ? 'Undo Clear' : 'Clear'}</button>
                     </div>
                   ` : ''}
+                </div>
+
+                <div class="field">
+                  <label for="host-orca-env">Orca environment for auto-minting (optional)</label>
+                  <input id="host-orca-env" class="input input-mono" maxlength="64" value="${escapeHtml(host.orcaEnvironment || '')}" placeholder="e.g. local or saved orca environment name" />
+                  <div class="field-hint">Local loopback hosts auto-mint via <code>orca pair</code> automatically. For remote hosts, set a saved <code>orca</code> environment name to mint fresh single-use codes per device.</div>
                 </div>
 
                 ${isEdit && host.hasPairingCode ? `
@@ -636,9 +684,9 @@
                 ` : ''}
 
                 <div class="field" style="margin-bottom:0">
-                  <label for="host-pairing">${isEdit && host.hasPairingCode ? 'Replace pairing link (leave blank to keep existing)' : 'Paste pairing link or token'}</label>
+                  <label for="host-pairing">${isEdit && host.hasPairingCode ? 'Replace manual fallback pairing link (leave blank to keep existing)' : 'Optional manual fallback pairing link or token'}</label>
                   <input id="host-pairing" class="input input-mono" type="password" autocomplete="off" placeholder="orca://pair?code=... or https://.../#pairing=... or raw code" />
-                  <div class="field-hint">Normalized cleanly on save. Always launched via URL fragment <code>#pairing=</code>, never query strings.</div>
+                  <div class="field-hint">Used only if auto-minting is not configured for this host. Always launched via URL fragment <code>#pairing=</code>.</div>
                 </div>
               </div>
 
@@ -754,6 +802,7 @@
         url: document.getElementById('host-url').value.trim(),
         description: document.getElementById('host-desc').value.trim(),
         upstream: document.getElementById('host-upstream').value.trim(),
+        orcaEnvironment: document.getElementById('host-orca-env').value.trim(),
         icon: document.getElementById('host-icon').value,
         accent: m.accent,
       };
@@ -781,7 +830,7 @@
         state.hosts = data.hosts || [];
         state.hostsMeta.lastUpdatedAt = data.lastUpdatedAt;
         state.hostsMeta.warning = data.warning;
-        state.inlinePromptHostId = null;
+        state.inlinePrompt = null;
         closeModal();
         render();
         showToast(isEdit ? `Saved ${payload.name}` : `Added ${payload.name}`);

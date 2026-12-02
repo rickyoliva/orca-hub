@@ -3,8 +3,10 @@ import http from 'node:http';
 import path from 'node:path';
 import { AuthStore, MIN_PASSWORD_LENGTH } from './auth-store.js';
 import { loadConfig, ROOT_DIR } from './config.js';
-import { HostsStore } from './hosts-store.js';
+import { DeviceStore, hashPairingCode } from './device-store.js';
+import { getHostMintStrategy, HostsStore } from './hosts-store.js';
 import { buildLaunchUrl, normalizeTargetUrl } from './pairing.js';
+import { createPairingMinter, derivePairingAddress } from './pairing-minter.js';
 import { matchProxyRoute, proxyHttpRequest, proxyWebSocketUpgrade } from './proxy.js';
 import { RateLimiter } from './rate-limit.js';
 import { SessionStore } from './session-store.js';
@@ -97,6 +99,26 @@ function buildSessionCookie(config, value, maxAgeSeconds, isSecure) {
     attrs.push('Secure');
   }
   return attrs.join('; ');
+}
+
+function buildDeviceCookie(config, deviceId, isSecure) {
+  const attrs = [
+    `${config.deviceCookieName}=${encodeURIComponent(deviceId)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.max(0, Math.floor(config.deviceCookieMaxAgeSec))}`,
+  ];
+  if (isSecure || config.forceSecureCookie) {
+    attrs.push('Secure');
+  }
+  return attrs.join('; ');
+}
+
+function buildCookieHeaders(cookies) {
+  const valid = cookies.filter(Boolean);
+  if (valid.length === 0) return {};
+  return { 'Set-Cookie': valid.length === 1 ? valid[0] : valid };
 }
 
 function applySecurityHeaders(res, isApi = false) {
@@ -217,11 +239,13 @@ function resolveBaseOrigin(req, config, isTrustedPeer) {
   return `${secure ? 'https' : 'http'}://${host}`;
 }
 
-export function createApp(configOverrides = {}) {
+export function createApp(configOverrides = {}, options = {}) {
   const config = loadConfig(configOverrides);
   const authStore = new AuthStore(config.authFile, config.bootstrapTokenFile);
   const sessionStore = new SessionStore(config.sessionsFile, config.sessionTtlMs);
   const hostsStore = new HostsStore(config.hostsFile);
+  const deviceStore = new DeviceStore(config.devicesFile);
+  const pairingMinter = options.pairingMinter || createPairingMinter(config);
   const webauthn = new WebAuthnManager(authStore, config);
 
   const passwordLimiter = new RateLimiter({
@@ -237,7 +261,43 @@ export function createApp(configOverrides = {}) {
     const cookies = parseCookies(req.headers.cookie);
     const token = cookies[config.cookieName] || '';
     const session = token ? sessionStore.getByToken(token) : null;
-    return { token, session };
+    return { cookies, token, session };
+  }
+
+  function ensureDeviceContext(req, isSecure, { forceCookie = false } = {}) {
+    const cookies = parseCookies(req.headers.cookie);
+    const rawDeviceId = cookies[config.deviceCookieName] || '';
+    const { device, isNew, shouldSetCookie } = deviceStore.ensureDevice(rawDeviceId, {
+      userAgent: req.headers['user-agent'] || '',
+    });
+    const deviceCookie = (shouldSetCookie || forceCookie)
+      ? buildDeviceCookie(config, device.id, isSecure)
+      : null;
+    return { device, isNew, deviceCookie };
+  }
+
+  function listHostsForDevice(device) {
+    const base = hostsStore.listForDashboard();
+    const enrichedHosts = base.hosts.map((host) => {
+      const paired = device ? deviceStore.getPairedHost(device.id, host.id) : null;
+      return {
+        ...host,
+        pairedOnThisDevice: Boolean(paired),
+        pairedAt: paired?.pairedAt || null,
+        lastLaunchedAt: paired?.lastLaunchedAt || null,
+        pairedMode: paired?.mode || null,
+      };
+    });
+    return {
+      ...base,
+      hosts: enrichedHosts,
+      device: device
+        ? {
+            id: device.id,
+            label: device.label,
+          }
+        : null,
+    };
   }
 
   function requireAuth(req, res) {
@@ -289,23 +349,35 @@ export function createApp(configOverrides = {}) {
         });
       }
 
-      return sendJson(res, 200, {
-        authenticated: true,
-        initialized: true,
-        hasPasskeys: rpPasskeys.length > 0,
-        passkeyCount: authStore.listPasskeys().length,
-        rpId: rpContext.rpId,
-        rpName: config.rpName,
-        origin: rpContext.primaryOrigin,
-        csrfToken: session.csrfToken,
-        session: {
-          id: session.id,
-          authMethod: session.authMethod,
-          createdAt: session.createdAt,
-          lastSeenAt: session.lastSeenAt,
-          expiresAt: session.expiresAt,
+      const { device, deviceCookie } = ensureDeviceContext(req, isSecure);
+
+      return sendJson(
+        res,
+        200,
+        {
+          authenticated: true,
+          initialized: true,
+          hasPasskeys: rpPasskeys.length > 0,
+          passkeyCount: authStore.listPasskeys().length,
+          rpId: rpContext.rpId,
+          rpName: config.rpName,
+          origin: rpContext.primaryOrigin,
+          csrfToken: session.csrfToken,
+          device: {
+            id: device.id,
+            label: device.label,
+            pairedHostIds: deviceStore.getPairedHostIds(device.id),
+          },
+          session: {
+            id: session.id,
+            authMethod: session.authMethod,
+            createdAt: session.createdAt,
+            lastSeenAt: session.lastSeenAt,
+            expiresAt: session.expiresAt,
+          },
         },
-      });
+        buildCookieHeaders([deviceCookie])
+      );
     }
 
     // 2. First-run bootstrap setup (gated by data/bootstrap-token.txt)
@@ -348,12 +420,17 @@ export function createApp(configOverrides = {}) {
       });
 
       const cookie = buildSessionCookie(config, token, config.sessionTtlMs / 1000, isSecure);
+      const { device, deviceCookie } = ensureDeviceContext(req, isSecure, { forceCookie: true });
       return sendJson(
         res,
         200,
         {
           authenticated: true,
           csrfToken: session.csrfToken,
+          device: {
+            id: device.id,
+            label: device.label,
+          },
           session: {
             id: session.id,
             authMethod: session.authMethod,
@@ -361,7 +438,7 @@ export function createApp(configOverrides = {}) {
             expiresAt: session.expiresAt,
           },
         },
-        { 'Set-Cookie': cookie }
+        buildCookieHeaders([cookie, deviceCookie])
       );
     }
 
@@ -397,12 +474,17 @@ export function createApp(configOverrides = {}) {
       });
 
       const cookie = buildSessionCookie(config, token, config.sessionTtlMs / 1000, isSecure);
+      const { device, deviceCookie } = ensureDeviceContext(req, isSecure, { forceCookie: true });
       return sendJson(
         res,
         200,
         {
           authenticated: true,
           csrfToken: session.csrfToken,
+          device: {
+            id: device.id,
+            label: device.label,
+          },
           session: {
             id: session.id,
             authMethod: session.authMethod,
@@ -410,7 +492,7 @@ export function createApp(configOverrides = {}) {
             expiresAt: session.expiresAt,
           },
         },
-        { 'Set-Cookie': cookie }
+        buildCookieHeaders([cookie, deviceCookie])
       );
     }
 
@@ -468,6 +550,7 @@ export function createApp(configOverrides = {}) {
           ip: clientIp,
         });
         const cookie = buildSessionCookie(config, token, config.sessionTtlMs / 1000, isSecure);
+        const { device, deviceCookie } = ensureDeviceContext(req, isSecure, { forceCookie: true });
         return sendJson(
           res,
           200,
@@ -475,6 +558,10 @@ export function createApp(configOverrides = {}) {
             authenticated: true,
             passkeyLabel: result.passkeyLabel,
             csrfToken: session.csrfToken,
+            device: {
+              id: device.id,
+              label: device.label,
+            },
             session: {
               id: session.id,
               authMethod: session.authMethod,
@@ -482,7 +569,7 @@ export function createApp(configOverrides = {}) {
               expiresAt: session.expiresAt,
             },
           },
-          { 'Set-Cookie': cookie }
+          buildCookieHeaders([cookie, deviceCookie])
         );
       } catch (err) {
         webauthnLimiter.recordAttempt(`wa-auth:${clientIp}`);
@@ -574,28 +661,45 @@ export function createApp(configOverrides = {}) {
       return sendJson(res, 200, { ok: true });
     }
 
-    // 10. Hosts CRUD + two-way config/hosts.json sync
+    // 10. Device tracking inspection
+    if (method === 'GET' && pathname === '/api/devices') {
+      const { device, deviceCookie } = ensureDeviceContext(req, isSecure);
+      return sendJson(
+        res,
+        200,
+        {
+          currentDeviceId: device.id,
+          devices: deviceStore.listSafe(device.id),
+        },
+        buildCookieHeaders([deviceCookie])
+      );
+    }
+
+    // 11. Hosts CRUD + two-way config/hosts.json sync
     if (method === 'GET' && pathname === '/api/hosts') {
-      return sendJson(res, 200, hostsStore.listForDashboard());
+      const { device, deviceCookie } = ensureDeviceContext(req, isSecure);
+      return sendJson(res, 200, listHostsForDevice(device), buildCookieHeaders([deviceCookie]));
     }
 
     if (method === 'POST' && pathname === '/api/hosts') {
+      const { device, deviceCookie } = ensureDeviceContext(req, isSecure);
       const body = await readJsonBody(req);
       try {
         const host = hostsStore.createHost(body);
-        return sendJson(res, 201, { host, ...hostsStore.listForDashboard() });
+        return sendJson(res, 201, { host, ...listHostsForDevice(device) }, buildCookieHeaders([deviceCookie]));
       } catch (err) {
-        return sendJson(res, 400, { error: err.message });
+        return sendJson(res, 400, { error: err.message }, buildCookieHeaders([deviceCookie]));
       }
     }
 
     if (method === 'POST' && pathname === '/api/hosts/reorder') {
+      const { device, deviceCookie } = ensureDeviceContext(req, isSecure);
       const body = await readJsonBody(req);
       try {
         hostsStore.reorderHosts(body.orderedIds);
-        return sendJson(res, 200, hostsStore.listForDashboard());
+        return sendJson(res, 200, listHostsForDevice(device), buildCookieHeaders([deviceCookie]));
       } catch (err) {
-        return sendJson(res, 400, { error: err.message });
+        return sendJson(res, 400, { error: err.message }, buildCookieHeaders([deviceCookie]));
       }
     }
 
@@ -606,17 +710,166 @@ export function createApp(configOverrides = {}) {
       if (!host) {
         return sendJson(res, 404, { error: 'Host not found' });
       }
+      const body = await readJsonBody(req);
+      const forceRepair = Boolean(body.forceRepair);
+      const allowWithoutPairing = Boolean(body.allowWithoutPairing);
+
+      const { device, deviceCookie } = ensureDeviceContext(req, isSecure);
+      const cookieHeaders = buildCookieHeaders([deviceCookie]);
       const baseOrigin = resolveBaseOrigin(req, config, isTrustedPeer);
       const targetUrl = normalizeTargetUrl(host.url);
-      const launchUrl = buildLaunchUrl(targetUrl, host.pairingCode, baseOrigin);
       const targetWithoutPairing = buildLaunchUrl(targetUrl, '', baseOrigin);
-      return sendJson(res, 200, {
-        id: host.id,
-        name: host.name,
-        hasPairingCode: Boolean(host.pairingCode),
-        targetUrl: targetWithoutPairing,
-        launchUrl,
-      });
+      const strategy = getHostMintStrategy(host);
+      const alreadyPaired = deviceStore.isHostPaired(device.id, host.id);
+
+      // Fast path: this device already paired with this host -> open directly without minting a new code
+      if (alreadyPaired && !forceRepair) {
+        deviceStore.touchHostLaunch(device.id, host.id);
+        return sendJson(
+          res,
+          200,
+          {
+            id: host.id,
+            name: host.name,
+            url: targetWithoutPairing,
+            launchUrl: targetWithoutPairing,
+            targetUrl: targetWithoutPairing,
+            mode: 'already-paired',
+            paired: true,
+            minted: false,
+            forceRepair: false,
+            canAutoMint: strategy.supported,
+            hasPairingCode: false,
+          },
+          cookieHeaders
+        );
+      }
+
+      // Dynamic minting path: local host or configured orcaEnvironment
+      if (strategy.supported) {
+        const wsAddress = derivePairingAddress(targetUrl, baseOrigin, config.rpOrigins[0] || '');
+        try {
+          const minted = await pairingMinter.mintPairingCode({
+            host,
+            address: wsAddress,
+            rotate: forceRepair,
+          });
+          const launchUrl = buildLaunchUrl(targetUrl, minted.pairingCode, baseOrigin);
+          deviceStore.markHostPaired(device.id, host.id, { mode: 'minted' });
+          return sendJson(
+            res,
+            200,
+            {
+              id: host.id,
+              name: host.name,
+              url: launchUrl,
+              launchUrl,
+              targetUrl: targetWithoutPairing,
+              mode: 'minted',
+              paired: true,
+              minted: true,
+              forceRepair,
+              canAutoMint: true,
+              hasPairingCode: true,
+            },
+            cookieHeaders
+          );
+        } catch (err) {
+          return sendJson(
+            res,
+            502,
+            {
+              error: err.message || `Failed to mint pairing code for ${host.name}`,
+              code: err.code || 'MINT_FAILED',
+              targetUrl: targetWithoutPairing,
+              canAutoMint: true,
+            },
+            cookieHeaders
+          );
+        }
+      }
+
+      // Remote host without auto-minting configured yet
+      if (allowWithoutPairing) {
+        return sendJson(
+          res,
+          200,
+          {
+            id: host.id,
+            name: host.name,
+            url: targetWithoutPairing,
+            launchUrl: targetWithoutPairing,
+            targetUrl: targetWithoutPairing,
+            mode: 'direct',
+            paired: alreadyPaired,
+            minted: false,
+            forceRepair,
+            canAutoMint: false,
+            hasPairingCode: false,
+          },
+          cookieHeaders
+        );
+      }
+
+      // Allow a single-use manually configured static pairingCode if it hasn't been consumed yet
+      if (host.pairingCode) {
+        const codeHash = hashPairingCode(host.pairingCode);
+        const alreadyConsumed = forceRepair
+          ? deviceStore.hasAnyDeviceConsumedStaticCode(host.id, codeHash)
+          : deviceStore.hasOtherDeviceConsumedStaticCode(host.id, codeHash, device.id);
+
+        if (!alreadyConsumed) {
+          const launchUrl = buildLaunchUrl(targetUrl, host.pairingCode, baseOrigin);
+          deviceStore.markHostPaired(device.id, host.id, {
+            mode: 'static',
+            staticCodeHash: codeHash,
+          });
+          return sendJson(
+            res,
+            200,
+            {
+              id: host.id,
+              name: host.name,
+              url: launchUrl,
+              launchUrl,
+              targetUrl: targetWithoutPairing,
+              mode: 'static',
+              paired: true,
+              minted: false,
+              forceRepair,
+              canAutoMint: false,
+              hasPairingCode: true,
+            },
+            cookieHeaders
+          );
+        }
+
+        return sendJson(
+          res,
+          422,
+          {
+            error: `Auto-minting is not configured for ${host.name} yet, and its saved pairing code was already used. Configure an Orca environment for automatic minting, paste a fresh pairing code in Edit Host, or launch directly.`,
+            code: 'AUTO_MINT_UNAVAILABLE',
+            reason: 'static_code_consumed',
+            targetUrl: targetWithoutPairing,
+            canAutoMint: false,
+          },
+          cookieHeaders
+        );
+      }
+
+      return sendJson(
+        res,
+        422,
+        {
+          error: `Auto-minting is not configured for ${host.name} yet. Set an Orca environment in host settings to mint pairing codes automatically, paste a fresh pairing code manually, or launch directly.`,
+          code: 'AUTO_MINT_UNAVAILABLE',
+          reason: forceRepair ? 'repair_requires_auto_mint' : 'no_pairing_configured',
+          targetUrl: targetWithoutPairing,
+          canAutoMint: false,
+        },
+        cookieHeaders
+      );
     }
 
     const hostRevealMatch = pathname.match(/^\/api\/hosts\/([^/]+)\/reveal$/);
@@ -636,23 +889,26 @@ export function createApp(configOverrides = {}) {
     if (hostItemMatch) {
       const id = decodeURIComponent(hostItemMatch[1]);
       if (method === 'PUT') {
+        const { device, deviceCookie } = ensureDeviceContext(req, isSecure);
         const body = await readJsonBody(req);
         try {
           const host = hostsStore.updateHost(id, body);
           if (!host) {
-            return sendJson(res, 404, { error: 'Host not found' });
+            return sendJson(res, 404, { error: 'Host not found' }, buildCookieHeaders([deviceCookie]));
           }
-          return sendJson(res, 200, { host, ...hostsStore.listForDashboard() });
+          return sendJson(res, 200, { host, ...listHostsForDevice(device) }, buildCookieHeaders([deviceCookie]));
         } catch (err) {
-          return sendJson(res, 400, { error: err.message });
+          return sendJson(res, 400, { error: err.message }, buildCookieHeaders([deviceCookie]));
         }
       }
       if (method === 'DELETE') {
+        const { device, deviceCookie } = ensureDeviceContext(req, isSecure);
         const deleted = hostsStore.deleteHost(id);
         if (!deleted) {
-          return sendJson(res, 404, { error: 'Host not found' });
+          return sendJson(res, 404, { error: 'Host not found' }, buildCookieHeaders([deviceCookie]));
         }
-        return sendJson(res, 200, hostsStore.listForDashboard());
+        deviceStore.removeHostFromAllDevices(id);
+        return sendJson(res, 200, listHostsForDevice(device), buildCookieHeaders([deviceCookie]));
       }
     }
 
@@ -773,6 +1029,7 @@ export function createApp(configOverrides = {}) {
       authStore,
       sessionStore,
       hostsStore,
+      deviceStore,
       webauthn,
     },
     listen(port = config.port, host = config.host) {

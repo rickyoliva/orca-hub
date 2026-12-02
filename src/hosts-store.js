@@ -19,6 +19,53 @@ const RESERVED_SLUGS = new Set([
 const VALID_ICONS = new Set(['server', 'laptop', 'smartphone', 'terminal', 'cpu', 'globe', 'cloud', 'box']);
 const SLUG_REGEX = /^[a-z0-9][a-z0-9_-]{0,47}$/;
 const HEX_COLOR_REGEX = /^#[0-9a-fA-F]{6}$/;
+const ORCA_ENV_REGEX = /^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,63}$/;
+
+export function isLoopbackUpstream(upstream) {
+  if (!upstream || typeof upstream !== 'string') return false;
+  try {
+    const parsed = new URL(upstream);
+    const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '');
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+  } catch {
+    return false;
+  }
+}
+
+export function getHostMintStrategy(host) {
+  if (!host || typeof host !== 'object') {
+    return { supported: false, mode: 'none', environment: '' };
+  }
+  const env = typeof host.orcaEnvironment === 'string' ? host.orcaEnvironment.trim() : '';
+  if (env) {
+    return {
+      supported: true,
+      mode: env.toLowerCase() === 'local' ? 'local' : 'environment',
+      environment: env,
+    };
+  }
+  if (isLoopbackUpstream(host.upstream)) {
+    return {
+      supported: true,
+      mode: 'local',
+      environment: '',
+    };
+  }
+  return { supported: false, mode: 'none', environment: '' };
+}
+
+function normalizeOrcaEnvironment(rawEnv) {
+  if (rawEnv === undefined || rawEnv === null) return '';
+  if (typeof rawEnv !== 'string') {
+    throw new Error('orcaEnvironment must be a string');
+  }
+  const trimmed = rawEnv.trim();
+  if (!trimmed) return '';
+  if (!ORCA_ENV_REGEX.test(trimmed)) {
+    throw new Error('orcaEnvironment must start with a letter or digit and contain only safe identifier characters');
+  }
+  return trimmed;
+}
 
 export function createDefaultHostsPayload() {
   return {
@@ -159,6 +206,9 @@ export function validateAndNormalizeHost(input, existing = null) {
 
   const enabled = input.enabled !== undefined ? Boolean(input.enabled) : (existing?.enabled ?? true);
   const requireAuth = input.requireAuth !== undefined ? Boolean(input.requireAuth) : (existing?.requireAuth ?? false);
+  const orcaEnvironment = normalizeOrcaEnvironment(
+    input.orcaEnvironment !== undefined ? input.orcaEnvironment : existing?.orcaEnvironment ?? ''
+  );
 
   return {
     id,
@@ -167,6 +217,7 @@ export function validateAndNormalizeHost(input, existing = null) {
     url,
     description,
     upstream,
+    orcaEnvironment,
     pairingCode,
     icon,
     accent,
@@ -284,6 +335,7 @@ export class HostsStore {
   }
 
   toPublicHost(host) {
+    const mintStrategy = getHostMintStrategy(host);
     return {
       id: host.id,
       name: host.name,
@@ -291,6 +343,9 @@ export class HostsStore {
       url: host.url,
       description: host.description,
       upstream: host.upstream,
+      orcaEnvironment: host.orcaEnvironment || '',
+      canAutoMint: mintStrategy.supported,
+      mintMode: mintStrategy.mode,
       icon: host.icon,
       accent: host.accent,
       enabled: host.enabled,
