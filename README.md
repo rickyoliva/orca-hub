@@ -1,5 +1,5 @@
 ```
-Note: This repository documentation was generated and refined with the assistance of AI agents.
+Note: This repository, its code, and documentation were generated and developed with the assistance of AI agents.
 ```
 
 # Orca Hub
