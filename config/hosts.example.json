@@ -1,0 +1,44 @@
+{
+  "version": 1,
+  "hosts": [
+    {
+      "id": "plex",
+      "name": "Plex",
+      "slug": "plex",
+      "url": "/plex/",
+      "description": "Primary Linux host (100.87.123.126)",
+      "upstream": "http://127.0.0.1:6768",
+      "pairingCode": "",
+      "icon": "server",
+      "accent": "#38bdf8",
+      "enabled": true,
+      "requireAuth": false
+    },
+    {
+      "id": "mac",
+      "name": "Mac",
+      "slug": "mac",
+      "url": "/mac/",
+      "description": "MacBook Air via Tailscale (100.98.63.83)",
+      "upstream": "",
+      "pairingCode": "",
+      "icon": "laptop",
+      "accent": "#a78bfa",
+      "enabled": true,
+      "requireAuth": false
+    },
+    {
+      "id": "s23u",
+      "name": "S23U",
+      "slug": "s23u",
+      "url": "/s23u/",
+      "description": "Galaxy S23 Ultra via Tailscale (100.109.117.10)",
+      "upstream": "",
+      "pairingCode": "",
+      "icon": "smartphone",
+      "accent": "#34d399",
+      "enabled": true,
+      "requireAuth": false
+    }
+  ]
+}

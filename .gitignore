@@ -1,0 +1,11 @@
+node_modules/
+data/
+config/hosts.json
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.tmp
+*.log
+.DS_Store

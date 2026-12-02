@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Orca Hub</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="stylesheet" href="/styles.css" />
+    <script defer src="/vendor/simplewebauthn-browser.js"></script>
+    <script defer src="/app.js"></script>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <div class="loading-state">
+        <div class="spinner" aria-hidden="true"></div>
+        <span>Connecting…</span>
+      </div>
+    </div>
+    <div id="modal-root" aria-live="polite"></div>
+    <div id="toast-root" class="toast-root" aria-live="polite"></div>
+  </body>
+</html>
